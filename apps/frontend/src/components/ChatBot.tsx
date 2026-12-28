@@ -143,7 +143,7 @@ function getBotResponse(userInput: string): string {
  * Renders inline markdown (**bold**, `code`, and [label](url or /route)) safely as React nodes.
  */
 function renderInline(text: string, onNavigate: (path: string) => void) {
-  const tokenRegex = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\((?:https?:\/\/|\/)[^)]+\))/g;
+  const tokenRegex = /(\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`|\[[^\]]+\]\((?:https?:\/\/|\/)[^)]+\))/g;
   const parts = text.split(tokenRegex);
 
   return parts.map((part, idx) => {
@@ -152,6 +152,13 @@ function renderInline(text: string, onNavigate: (path: string) => void) {
         <strong key={idx} className="font-semibold">
           {part.slice(2, -2)}
         </strong>
+      );
+    }
+    if (part.startsWith('*') && part.endsWith('*') && part.length > 2) {
+      return (
+        <em key={idx} className="italic">
+          {part.slice(1, -1)}
+        </em>
       );
     }
     if (part.startsWith('`') && part.endsWith('`')) {
@@ -200,21 +207,48 @@ function renderInline(text: string, onNavigate: (path: string) => void) {
  */
 function renderFormattedText(text: string, onNavigate: (path: string) => void) {
   return text.split('\n').map((line, i) => {
-    if (!line.trim()) {
+    const trimmed = line.trim();
+    if (!trimmed) {
       return <div key={i} className="h-1.5" />;
     }
-    if (/^#{1,3}\s+/.test(line)) {
+    if (/^\|[\s:|-]+\|$/.test(trimmed)) {
+      return null;
+    }
+    if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
+      const cells = trimmed
+        .slice(1, -1)
+        .split('|')
+        .map(c => c.trim());
       return (
-        <div key={i} className="font-semibold mt-2 mb-0.5">
-          {renderInline(line.replace(/^#{1,3}\s+/, ''), onNavigate)}
+        <div
+          key={i}
+          className="flex flex-wrap gap-x-2 gap-y-0.5 py-1 border-b border-border/50 text-xs"
+        >
+          {cells.map((cell, idx) => (
+            <span key={idx} className={idx === 0 ? 'font-semibold' : 'text-muted-foreground'}>
+              {renderInline(cell, onNavigate)}
+              {idx < cells.length - 1 ? ' •' : ''}
+            </span>
+          ))}
         </div>
       );
     }
-    if (/^[-*]\s+/.test(line)) {
+    if (/^(-{3,}|\*{3,})$/.test(trimmed)) {
+      return <hr key={i} className="my-2 border-border/60" />;
+    }
+    if (/^#{1,6}\s+/.test(trimmed)) {
       return (
-        <div key={i} className="flex gap-1.5 pl-1">
-          <span>•</span>
-          <span>{renderInline(line.replace(/^[-*]\s+/, ''), onNavigate)}</span>
+        <div key={i} className="font-semibold mt-2 mb-0.5">
+          {renderInline(trimmed.replace(/^#{1,6}\s+/, ''), onNavigate)}
+        </div>
+      );
+    }
+    if (/^[-*]\s+/.test(trimmed)) {
+      const isIndented = /^\s+[-*]\s+/.test(line);
+      return (
+        <div key={i} className={`flex gap-1.5 ${isIndented ? 'pl-4' : 'pl-1'}`}>
+          <span>{isIndented ? '◦' : '•'}</span>
+          <span>{renderInline(trimmed.replace(/^[-*]\s+/, ''), onNavigate)}</span>
         </div>
       );
     }

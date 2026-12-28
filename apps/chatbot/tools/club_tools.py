@@ -12,9 +12,15 @@ settings = get_settings()
 mongo_client: AsyncIOMotorClient | None = None
 if settings.mongodb_uri:
     try:
-        mongo_client = AsyncIOMotorClient(settings.mongodb_uri)
+        mongo_client = AsyncIOMotorClient(settings.mongodb_uri, serverSelectionTimeoutMS=5000)
     except Exception as e:
         print(f"Warning: Failed to initialize MongoDB client: {e}")
+
+def _get_db():
+    try:
+        return mongo_client.get_default_database()
+    except Exception:
+        return mongo_client["test"]
 
 
 async def get_club_knowledge(query: str) -> dict[str, Any]:
@@ -61,9 +67,28 @@ async def get_upcoming_events(
                     "description": doc.get("description"),
                     "registrationLink": doc.get("registrationLink"),
                 })
+            if not events:
+                past_filter = {"category": filter_query["category"]} if category else {}
+                cursor = db.events.find(past_filter).sort("date", -1).limit(limit)
+                async for doc in cursor:
+                    events.append({
+                        "title": doc.get("title"),
+                        "date": doc.get("date").isoformat() if doc.get("date") else None,
+                        "category": doc.get("category"),
+                        "venue": doc.get("venue"),
+                        "description": doc.get("description"),
+                        "registrationLink": doc.get("registrationLink"),
+                    })
+                return {
+                    "success": True,
+                    "note": "No upcoming events scheduled; showing most recent club events.",
+                    "count": len(events),
+                    "events": events,
+                }
             return {"success": True, "count": len(events), "events": events}
         except Exception as e:
-            return {"success": False, "error": f"Database query failed: {str(e)}"}
+            print(f"Database query error: {e}")
+            return {"success": False, "error": "Database temporarily unavailable."}
 
     # Fallback response when DB connection is not configured locally
     return {
@@ -109,7 +134,8 @@ async def search_projects(
                 })
             return {"success": True, "count": len(projects), "projects": projects}
         except Exception as e:
-            return {"success": False, "error": f"Database query failed: {str(e)}"}
+            print(f"Database query error: {e}")
+            return {"success": False, "error": "Database temporarily unavailable."}
 
     return {
         "success": True,
@@ -131,6 +157,7 @@ async def search_projects(
     }
 
 
+    
 async def find_club_members(
     role: str | None = None, branch: str | None = None
 ) -> dict[str, Any]:
@@ -139,16 +166,50 @@ async def find_club_members(
     """
     if mongo_client:
         try:
-            db = mongo_client.get_default_database()
-            filter_query: dict[str, Any] = {"isCurrent": True}
-            if role:
-                filter_query["role"] = {"$regex": role, "$options": "i"}
-            if branch:
-                filter_query["branch"] = {"$regex": branch, "$options": "i"}
-
-            cursor = db.members.find(filter_query).limit(10)
+            db = _get_db()
             members = []
-            async for doc in cursor:
+
+            # 1. Founders (uses `designation`, `socialLinks`)
+            founder_q: dict[str, Any] = {}
+            if role:
+                founder_q["designation"] = {"$regex": role, "$options": "i"}
+            if branch:
+                founder_q["branch"] = {"$regex": branch, "$options": "i"}
+            async for doc in db.founders.find(founder_q).sort("order", 1).limit(10):
+                socials = doc.get("socialLinks") or {}
+                members.append({
+                    "name": doc.get("name"),
+                    "role": doc.get("designation"),
+                    "branch": doc.get("branch"),
+                    "bio": doc.get("bio"),
+                    "github": socials.get("github"),
+                    "linkedin": socials.get("linkedin"),
+                })
+
+            # 2. Developers (uses `isActive`, `role` or `designation`)
+            dev_q: dict[str, Any] = {"isActive": True}
+            if role:
+                dev_q["$or"] = [
+                    {"role": {"$regex": role, "$options": "i"}},
+                    {"designation": {"$regex": role, "$options": "i"}},
+                ]
+            async for doc in db.developers.find(dev_q).limit(10):
+                members.append({
+                    "name": doc.get("name"),
+                    "role": doc.get("role") or doc.get("designation") or "Developer",
+                    "branch": None,
+                    "bio": ", ".join(doc.get("skills", [])),
+                    "github": doc.get("github"),
+                    "linkedin": doc.get("linkedin"),
+                })
+
+            # 3. Users (uses `isActive`, `role`, `branch` — never include password/email)
+            user_q: dict[str, Any] = {"isActive": True}
+            if role:
+                user_q["role"] = {"$regex": role, "$options": "i"}
+            if branch:
+                user_q["branch"] = {"$regex": branch, "$options": "i"}
+            async for doc in db.users.find(user_q).limit(10):
                 members.append({
                     "name": doc.get("name"),
                     "role": doc.get("role"),
@@ -157,9 +218,11 @@ async def find_club_members(
                     "github": doc.get("github"),
                     "linkedin": doc.get("linkedin"),
                 })
-            return {"success": True, "count": len(members), "members": members}
+
+            return {"success": True, "count": len(members[:10]), "members": members[:10]}
         except Exception as e:
-            return {"success": False, "error": f"Database query failed: {str(e)}"}
+            print(f"Database query error: {e}")
+            return {"success": False, "error": "Database temporarily unavailable."}
 
     return {
         "success": True,
@@ -244,13 +307,13 @@ TOOL_DEFINITIONS = [
         "type": "function",
         "function": {
             "name": "find_club_members",
-            "description": "Find club members, domain leads, executives (e.g. President), and mentors.",
+            "description": "Find club members, developers, founders, domain leads, executives (e.g. President), and mentors.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "role": {
                         "type": "string",
-                        "description": "Role to search for, e.g., President, Lead, Member, Mentor.",
+                        "description": "Role to search for, e.g., President, Developer, Founder, Lead, Member, Mentor.",
                     },
                     "branch": {
                         "type": "string",

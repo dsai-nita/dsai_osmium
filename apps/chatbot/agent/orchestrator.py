@@ -1,6 +1,10 @@
+import asyncio
 import json
 from typing import AsyncGenerator
 from openai import AsyncOpenAI
+import asyncio
+import asyncio
+import json
 
 from config import get_settings
 from schemas.chat import ChatMessage, ChatResponse, ToolCallDetail
@@ -30,8 +34,9 @@ class AgentOrchestrator:
         self, user_message: str, history: list[ChatMessage]
     ) -> list[dict]:
         messages = [{"role": "system", "content": SYSTEM_PROMPT}]
-        for turn in history:
-            messages.append({"role": turn.role, "content": turn.content})
+        for turn in history[-10:]:
+            if turn.role in ("user","assistant"):
+                messages.append({"role": turn.role, "content": turn.content})
         messages.append({"role": "user", "content": user_message})
         return messages
 
@@ -153,10 +158,13 @@ class AgentOrchestrator:
                     payload = json.dumps({"text": delta.content})
                     yield f"event: message\ndata: {payload}\n\n"
         else:
-            # If no tools called, stream directly
-            if choice.message.content:
-                payload = json.dumps({"text": choice.message.content})
+            # Stream non-tool replies in smooth chunks
+            text = choice.message.content or ""
+            chunk_size = 12
+            for i in range(0, len(text), chunk_size):
+                payload = json.dumps({"text": text[i : i + chunk_size]})
                 yield f"event: message\ndata: {payload}\n\n"
+                await asyncio.sleep(0.02)
 
         yield "event: done\ndata: [DONE]\n\n"
 
